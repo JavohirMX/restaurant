@@ -3,9 +3,16 @@
 import { useState, Suspense } from 'react';
 import { Phone, Mail, MapPin, Clock, Send, CheckCircle, Instagram, Facebook, Loader2, AlertCircle, ExternalLink } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { getRestaurantInfo, getHours } from "@/lib/api";
+import {
+  getRestaurantInfo,
+  getHours,
+  getErrorMessage,
+  getValidationErrors,
+  submitContactMessage,
+} from "@/lib/api";
 import { queryKeys } from "@/lib/query-client";
 import { Button } from "@/components/ui/button";
+import { ContactSubmitError } from "@/components/contact-submit-error";
 import { ContactFormData } from "@/types";
 
 // Skeleton component for restaurant info loading
@@ -96,7 +103,13 @@ function SocialLink({ href, icon: Icon, label }: { href: string; icon: React.Ele
 }
 
 // Contact form component with validation
-function ContactForm() {
+function ContactForm({
+  contactPhone,
+  contactEmail,
+}: {
+  contactPhone?: string;
+  contactEmail?: string;
+}) {
   const [formData, setFormData] = useState<ContactFormData>({
     name: '',
     email: '',
@@ -106,6 +119,9 @@ function ContactForm() {
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Honeypot: real visitors never fill this in, bots often do.
+  const [honeypot, setHoneypot] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
 
@@ -163,12 +179,33 @@ function ContactForm() {
     }
 
     setIsSubmitting(true);
-    
-    // Simulate form submission - in a real app, this would send to an API
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    
-    setIsSubmitting(false);
-    setIsSubmitted(true);
+    setSubmitError(null);
+
+    try {
+      await submitContactMessage({
+        name: formData.name.trim(),
+        email: formData.email.trim(),
+        phone: formData.phone?.trim() || '',
+        subject: formData.subject,
+        message: formData.message.trim(),
+        website: honeypot,
+      });
+      setIsSubmitted(true);
+    } catch (error) {
+      // The message only counts as sent when the API stored it and told staff.
+      setSubmitError(getErrorMessage(error));
+
+      const fieldErrors = getValidationErrors(error);
+      if (fieldErrors) {
+        const mapped: Record<string, string> = {};
+        Object.entries(fieldErrors).forEach(([field, messages]) => {
+          if (messages?.length) mapped[field] = messages[0];
+        });
+        setErrors(prev => ({ ...prev, ...mapped }));
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
@@ -210,6 +247,7 @@ function ContactForm() {
             });
             setErrors({});
             setTouched({});
+            setSubmitError(null);
           }}
           className="mt-6 bg-amber-600 hover:bg-amber-700"
           variant="default"
@@ -362,6 +400,27 @@ function ContactForm() {
           Minimum 10 characters required
         </p>
       </div>
+
+      <div aria-hidden="true" className="hidden">
+        <label htmlFor="website">Website</label>
+        <input
+          type="text"
+          id="website"
+          name="website"
+          tabIndex={-1}
+          autoComplete="off"
+          value={honeypot}
+          onChange={(e) => setHoneypot(e.target.value)}
+        />
+      </div>
+
+      {submitError && (
+        <ContactSubmitError
+          message={submitError}
+          contactPhone={contactPhone}
+          contactEmail={contactEmail}
+        />
+      )}
 
       <Button
         type="submit"
@@ -599,7 +658,7 @@ function ContactPageContent() {
             {/* Contact Form Card */}
             <div className="rounded-xl bg-card p-6 sm:p-8 shadow-lg border border-border">
               <h2 className="text-xl font-bold text-foreground mb-6">Send us a Message</h2>
-              <ContactForm />
+              <ContactForm contactPhone={restaurant?.phone} contactEmail={restaurant?.email} />
             </div>
           </div>
         </div>

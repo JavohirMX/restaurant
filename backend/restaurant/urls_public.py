@@ -9,6 +9,7 @@ from django.urls import path
 from restaurant.views_public import (
     BlogDetailView,
     BlogListView,
+    ContactMessageCreateView,
     GalleryListView,
     RestaurantInfoView,
     ServicePeriodsListView,
@@ -30,6 +31,9 @@ urlpatterns = [
     # Testimonials
     path("testimonials/", TestimonialsListView.as_view(), name="testimonials-list"),
     
+    # Contact form
+    path("contact/", ContactMessageCreateView.as_view(), name="contact-message-create"),
+
     # Blog
     path("blog/", BlogListView.as_view(), name="blog-list"),
     path("blog/<slug:slug>/", BlogDetailView.as_view(), name="blog-detail"),
