@@ -350,6 +350,28 @@ View in admin:
 ))
 
 
+EmailTemplate.register(EmailTemplate(
+    name="staff_contact_message",
+    subject_template="New contact message: {{ subject }}",
+    body_template="""A visitor sent a message through the website contact form.
+
+Name: {{ name }}
+Email: {{ email }}
+Phone: {{ phone }}
+Subject: {{ subject }}
+Received: {{ received_at }}
+
+Message:
+{{ message }}
+
+Reply to this email to answer the guest directly.
+
+View in admin:
+{{ admin_url }}
+""",
+))
+
+
 # Convenience function for sending emails
 def send_email(
     to: str | list[str],

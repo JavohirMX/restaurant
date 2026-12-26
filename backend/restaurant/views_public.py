@@ -4,15 +4,31 @@ Public views for the restaurant app.
 Provides read-only access to restaurant information for the public website.
 """
 
+import logging
+
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django_ratelimit.decorators import ratelimit
 from rest_framework import generics, status
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.models import AuditEvent
 from core.pagination import CursorPagination
-from restaurant.models import BlogPost, GalleryImage, Restaurant, ServicePeriod, Testimonial
+from restaurant.models import (
+    BlogPost,
+    ContactMessage,
+    GalleryImage,
+    Restaurant,
+    ServicePeriod,
+    Testimonial,
+)
+from restaurant.notifications import notify_staff_of_contact_message
+from restaurant.serializers import ContactMessageSerializer
+
+logger = logging.getLogger(__name__)
 
 
 class RestaurantInfoView(APIView):
@@ -288,3 +304,142 @@ class BlogDetailView(APIView):
         }
         
         return Response(data)
+
+
+class ContactMessageCreateView(APIView):
+    """
+    Public endpoint for the website contact form.
+
+    Stores the message, then notifies staff. The response is only a success
+    when both happened: if the message could not be stored, or the staff
+    notification did not go out, the visitor is told it failed and given the
+    restaurant's own phone and email instead of a success they cannot rely on.
+
+    Rate limited to 5/min per IP.
+    """
+
+    permission_classes = [AllowAny]
+
+    @method_decorator(ratelimit(key="ip", rate="5/m", method="POST", block=False))
+    def post(self, request: Request) -> Response:
+        """Store a contact message and notify staff."""
+        if getattr(request, "limited", False):
+            return Response(
+                {
+                    "error": "RATE_LIMITED",
+                    "message": (
+                        "Too many messages from this connection. Please wait a "
+                        "few minutes and try again, or contact us directly."
+                    ),
+                    "details": {},
+                    "contact": self._fallback_contact(),
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        serializer = ContactMessageSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "error": "VALIDATION_ERROR",
+                    "message": "Please check the highlighted fields and try again.",
+                    "details": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = serializer.validated_data
+
+        # Honeypot: a bot filled a field no visitor can see. Answer like a
+        # success so the bot learns nothing, but store nothing.
+        if data.get("website"):
+            logger.info("Contact form honeypot triggered from %s", self._client_ip(request))
+            return Response(
+                {"message": "Thanks, your message has been received."},
+                status=status.HTTP_201_CREATED,
+            )
+
+        try:
+            contact_message = ContactMessage.objects.create(
+                name=data["name"],
+                email=data["email"],
+                phone=data.get("phone", ""),
+                subject=data["subject"],
+                message=data["message"],
+                ip_address=self._client_ip(request),
+                user_agent=(request.META.get("HTTP_USER_AGENT") or "")[:300],
+            )
+        except Exception:
+            logger.exception("Failed to store contact message")
+            return Response(
+                {
+                    "error": "STORAGE_FAILED",
+                    "message": (
+                        "We could not save your message, so it has not reached us. "
+                        "Please try again, or contact us directly."
+                    ),
+                    "details": {},
+                    "contact": self._fallback_contact(),
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        AuditEvent.objects.create(
+            event="contact_message.received",
+            actor_type=AuditEvent.ActorType.GUEST,
+            entity_type="contact_message",
+            entity_id=contact_message.id,
+            metadata={"subject": contact_message.subject},
+            ip_address=contact_message.ip_address,
+        )
+
+        if not notify_staff_of_contact_message(contact_message):
+            AuditEvent.objects.create(
+                event="contact_message.notification_failed",
+                actor_type=AuditEvent.ActorType.SYSTEM,
+                entity_type="contact_message",
+                entity_id=contact_message.id,
+                metadata={"subject": contact_message.subject},
+                ip_address=contact_message.ip_address,
+            )
+            return Response(
+                {
+                    "error": "NOTIFICATION_FAILED",
+                    "message": (
+                        "Your message was saved, but we could not alert our team, "
+                        "so we cannot promise it will be read. Please contact us "
+                        "directly to be sure."
+                    ),
+                    "details": {"saved": True},
+                    "contact": self._fallback_contact(),
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response(
+            {
+                "message": "Thanks, your message has been received.",
+                "contact_message": {
+                    "id": str(contact_message.id),
+                    "subject": contact_message.subject,
+                    "created_at": contact_message.created_at.isoformat(),
+                },
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @staticmethod
+    def _client_ip(request: Request) -> str | None:
+        """Best-effort client IP, honouring a single proxy hop."""
+        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip() or None
+        return request.META.get("REMOTE_ADDR") or None
+
+    @staticmethod
+    def _fallback_contact() -> dict:
+        """The restaurant's own contact details, for a visitor whose message failed."""
+        restaurant = Restaurant.get_instance()
+        if not restaurant:
+            return {"phone": "", "email": ""}
+        return {"phone": restaurant.phone, "email": restaurant.email}

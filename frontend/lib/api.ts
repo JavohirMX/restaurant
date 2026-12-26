@@ -278,6 +278,32 @@ export async function cancelReservation(
   return response.data;
 }
 
+// Contact form
+export interface ContactMessageInput {
+  name: string;
+  email: string;
+  phone?: string;
+  subject: string;
+  message: string;
+  /** Honeypot field. Always empty for a real visitor. */
+  website?: string;
+}
+
+export interface ContactMessageResponse {
+  message: string;
+  contact_message?: { id: string; subject: string; created_at: string };
+}
+
+export async function submitContactMessage(
+  data: ContactMessageInput
+): Promise<ContactMessageResponse> {
+  const response = await apiClient.post<ContactMessageResponse>(
+    "/public/restaurant/contact/",
+    data
+  );
+  return response.data;
+}
+
 // Error handling helper
 export function getErrorMessage(error: unknown): string {
   if (error instanceof AxiosError) {

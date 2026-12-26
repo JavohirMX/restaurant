@@ -238,3 +238,70 @@ class BlogPost(BaseModel):
         from django.utils import timezone
 
         return self.published_at is not None and self.published_at <= timezone.now()
+
+
+class ContactMessage(BaseModel):
+    """
+    A message sent through the public contact form.
+
+    The row is written before staff are notified, so it is the record of what
+    the visitor actually sent. ``notification_status`` says whether the staff
+    notification went out; the public form reports failure whenever it did not.
+    """
+
+    class Subject(models.TextChoices):
+        GENERAL = "general", "General Inquiry"
+        RESERVATION = "reservation", "Reservation Question"
+        FEEDBACK = "feedback", "Feedback"
+        CATERING = "catering", "Catering"
+        PRIVATE_EVENT = "private-event", "Private Event"
+        OTHER = "other", "Other"
+
+    class Status(models.TextChoices):
+        NEW = "new", "New"
+        IN_PROGRESS = "in_progress", "In progress"
+        RESOLVED = "resolved", "Resolved"
+        SPAM = "spam", "Spam"
+
+    class NotificationStatus(models.TextChoices):
+        PENDING = "pending", "Pending"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+
+    name = models.CharField(max_length=100)
+    email = models.EmailField()
+    phone = models.CharField(max_length=32, blank=True)
+    subject = models.CharField(
+        max_length=32,
+        choices=Subject.choices,
+        default=Subject.GENERAL,
+    )
+    message = models.TextField()
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.NEW,
+        db_index=True,
+    )
+    notification_status = models.CharField(
+        max_length=16,
+        choices=NotificationStatus.choices,
+        default=NotificationStatus.PENDING,
+        db_index=True,
+    )
+    notification_error = models.TextField(blank=True)
+    notified_at = models.DateTimeField(null=True, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["status", "created_at"],
+                name="contact_status_created_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} <{self.email}> - {self.get_subject_display()}"
